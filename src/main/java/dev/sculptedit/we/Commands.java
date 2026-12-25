@@ -2,6 +2,7 @@ package dev.sculptedit.we;
 
 import com.sk89q.worldedit.EditSession;
 import com.sk89q.worldedit.LocalSession;
+import com.sk89q.worldedit.MaxChangedBlocksException;
 import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.WorldEditException;
 import com.sk89q.worldedit.command.tool.BrushTool;
@@ -86,6 +87,7 @@ public final class Commands {
                 "/se brush spike <паттерн> [длина] [радиус]",
                 "/se brush boulder <паттерн> [радиус] [шероховатость 0..1]",
                 "/se brush vine <паттерн> [радиус] [шанс %] [длина]",
+                "/se brush tree oak|cherry|willow|spruce [высота] [наклон]",
                 "/se brush off",
                 "Паттерны: #vgrad[..] #patches[..] #cells[..]",
                 "Маски: #crack[..] #speckle[..] #open[..] #shadowed[..]"}) {
@@ -159,11 +161,31 @@ public final class Commands {
     }
 
     private void tree(Player player, LocalSession session, String[] args) throws WorldEditException {
-        String style = args.length > 1 ? args[1] : "oak";
+        TreeSettings settings = treeSettings(player, session, args, 1);
+        BlockVector3 ground = target(player);
+        try (EditSession editSession = session.createEditSession(player)) {
+            try {
+                plant(editSession, player, ground, settings);
+            } finally {
+                session.remember(editSession);
+            }
+            editSession.flushSession();
+            info(player, "Дерево выросло, блоков: " + editSession.getBlockChangeCount());
+        }
+    }
+
+    private record TreeSettings(String style, int height, double lean, Pattern trunk, Pattern branches, Pattern leaves) {
+    }
+
+    /** Читает "вид [высота] [наклон]", начиная с args[index]. */
+    private static TreeSettings treeSettings(Player player, LocalSession session, String[] args, int index)
+            throws InputParseException {
+        String style = args.length > index ? args[index] : "oak";
         if (!Trees.STYLES.contains(style)) {
             throw new IllegalArgumentException("Деревья: oak, cherry, willow, spruce");
         }
-        int height = (int) number(args, 2, 20, 10, 40);
+        int height = (int) number(args, index + 1, 20, 10, 40);
+        double lean = number(args, index + 2, 0, -30, 30);
         // Материалы: низ ствола и корни, ветки, листья.
         String[] blocks = switch (style) {
             case "cherry" -> new String[] {"cherry_wood", "cherry_wood", "cherry_leaves[persistent=true]"};
@@ -173,34 +195,30 @@ public final class Commands {
             default -> new String[] {"70%stripped_spruce_wood,30%spruce_planks", "dark_oak_wood",
                     "oak_leaves[persistent=true]"};
         };
-        double angle = number(args, 3, 0, -30, 30);
-        Pattern trunk = pattern(player, session, blocks, 0);
-        Pattern branches = pattern(player, session, blocks, 1);
-        Pattern leaves = pattern(player, session, blocks, 2);
-        BlockVector3 base = target(player).add(0, 1, 0);
+        return new TreeSettings(style, height, lean, pattern(player, session, blocks, 0),
+                pattern(player, session, blocks, 1), pattern(player, session, blocks, 2));
+    }
+
+    /** Сажает дерево на блок ground; наклон - в сторону игрока. */
+    private static void plant(EditSession editSession, Player player, BlockVector3 ground, TreeSettings settings)
+            throws MaxChangedBlocksException {
+        BlockVector3 base = ground.add(0, 1, 0);
         Vec toPlayer = new Vec(player.getLocation().toVector().x() - (base.x() + 0.5), 0,
                 player.getLocation().toVector().z() - (base.z() + 0.5));
-        Trees.Tree tree = Trees.lean(Trees.grow(style, height, new Random().nextLong()), toPlayer, angle, height);
-        try (EditSession editSession = session.createEditSession(player)) {
-            try {
-                for (Shapes.Pos p : tree.trunk()) {
-                    editSession.setBlock(base.add(p.x(), p.y(), p.z()), trunk);
-                }
-                for (Shapes.Pos p : tree.branches()) {
-                    editSession.setBlock(base.add(p.x(), p.y(), p.z()), branches);
-                }
-                // Листья ставим только в пустые места, чтобы не портить постройки и землю.
-                for (Shapes.Pos p : tree.leaves()) {
-                    BlockVector3 at = base.add(p.x(), p.y(), p.z());
-                    if (editSession.getBlock(at).getBlockType().getMaterial().isAir()) {
-                        editSession.setBlock(at, leaves);
-                    }
-                }
-            } finally {
-                session.remember(editSession);
+        Trees.Tree tree = Trees.lean(Trees.grow(settings.style(), settings.height(), new Random().nextLong()),
+                toPlayer, settings.lean(), settings.height());
+        for (Shapes.Pos p : tree.trunk()) {
+            editSession.setBlock(base.add(p.x(), p.y(), p.z()), settings.trunk());
+        }
+        for (Shapes.Pos p : tree.branches()) {
+            editSession.setBlock(base.add(p.x(), p.y(), p.z()), settings.branches());
+        }
+        // Листья ставим только в пустые места, чтобы не портить постройки и землю.
+        for (Shapes.Pos p : tree.leaves()) {
+            BlockVector3 at = base.add(p.x(), p.y(), p.z());
+            if (editSession.getBlock(at).getBlockType().getMaterial().isAir()) {
+                editSession.setBlock(at, settings.leaves());
             }
-            editSession.flushSession();
-            info(player, "Дерево выросло, блоков: " + editSession.getBlockChangeCount());
         }
     }
 
@@ -214,6 +232,17 @@ public final class Commands {
                 throw new IllegalArgumentException("Этот предмет не может быть инструментом");
             }
             info(player, "Кисть убрана с предмета в руке");
+            return;
+        }
+        if (type.equals("tree")) {
+            TreeSettings settings = treeSettings(player, session, args, 2);
+            try {
+                session.forceBrush(item, (editSession, position, material, radius) ->
+                        plant(editSession, player, position, settings), PERMISSION);
+            } catch (InvalidToolBindException e) {
+                throw new IllegalArgumentException("Возьмите в руку предмет, а не блок (например, палку)");
+            }
+            info(player, "Кисть tree привязана. Правый клик по земле - посадить дерево");
             return;
         }
         Brush brush;
@@ -233,7 +262,7 @@ public final class Commands {
                 double chance = number(args, 4, 25, 1, 100) / 100;
                 brush = Brushes.vine(chance, (int) number(args, 5, 6, 1, 64));
             }
-            default -> throw new IllegalArgumentException("Кисти: spike, boulder, vine, off");
+            default -> throw new IllegalArgumentException("Кисти: spike, boulder, vine, tree, off");
         }
         Pattern pattern = pattern(player, session, args, 2);
         try {
