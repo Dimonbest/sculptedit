@@ -17,6 +17,7 @@ import com.sk89q.worldedit.util.Location;
 import com.sk89q.worldedit.util.formatting.text.TextComponent;
 import com.sk89q.worldedit.world.World;
 import dev.sculptedit.geom.Shapes;
+import dev.sculptedit.geom.Trees;
 import dev.sculptedit.geom.Vec;
 
 import java.util.ArrayList;
@@ -29,7 +30,7 @@ import java.util.UUID;
 
 /** Разбор и выполнение команды /se. Работает только через API WorldEdit. */
 public final class Commands {
-    public static final List<String> SUBCOMMANDS = List.of("help", "point", "spline", "rope", "spikes", "brush");
+    public static final List<String> SUBCOMMANDS = List.of("help", "point", "spline", "rope", "spikes", "tree", "brush");
     private static final String PERMISSION = "sculptedit.use";
     private static final double MAX_PATH = 1000;
 
@@ -63,6 +64,7 @@ public final class Commands {
                 case "spline" -> spline(player, session, args);
                 case "rope" -> rope(player, session, args);
                 case "spikes" -> spikes(player, session, args);
+                case "tree" -> tree(player, session, args);
                 case "brush" -> brush(player, session, args);
                 default -> help(player);
             }
@@ -80,6 +82,7 @@ public final class Commands {
                 "/se spline <паттерн> [радиус] [радиус_в_конце]",
                 "/se rope <паттерн> [провис] [радиус]",
                 "/se spikes <паттерн> <кол-во> <длина> [радиус] [подъём 0..1]",
+                "/se tree oak|cherry|willow|spruce [высота 10..40] [наклон -30..30] - дерево на блоке, на который смотрите",
                 "/se brush spike <паттерн> [длина] [радиус]",
                 "/se brush boulder <паттерн> [радиус] [шероховатость 0..1]",
                 "/se brush vine <паттерн> [радиус] [шанс %] [длина]",
@@ -153,6 +156,52 @@ public final class Commands {
         double lift = number(args, 5, 0.3, 0, 1);
         Vec center = Brushes.vec(target(player));
         apply(player, session, Shapes.burst(center, count, length, radius, lift, new Random()), pattern);
+    }
+
+    private void tree(Player player, LocalSession session, String[] args) throws WorldEditException {
+        String style = args.length > 1 ? args[1] : "oak";
+        if (!Trees.STYLES.contains(style)) {
+            throw new IllegalArgumentException("Деревья: oak, cherry, willow, spruce");
+        }
+        int height = (int) number(args, 2, 20, 10, 40);
+        // Материалы: низ ствола и корни, ветки, листья.
+        String[] blocks = switch (style) {
+            case "cherry" -> new String[] {"cherry_wood", "cherry_wood", "cherry_leaves[persistent=true]"};
+            case "willow" -> new String[] {"oak_wood", "oak_wood",
+                    "80%oak_leaves[persistent=true],20%azalea_leaves[persistent=true]"};
+            case "spruce" -> new String[] {"spruce_wood", "spruce_wood", "spruce_leaves[persistent=true]"};
+            default -> new String[] {"70%stripped_spruce_wood,30%spruce_planks", "dark_oak_wood",
+                    "oak_leaves[persistent=true]"};
+        };
+        double angle = number(args, 3, 0, -30, 30);
+        Pattern trunk = pattern(player, session, blocks, 0);
+        Pattern branches = pattern(player, session, blocks, 1);
+        Pattern leaves = pattern(player, session, blocks, 2);
+        BlockVector3 base = target(player).add(0, 1, 0);
+        Vec toPlayer = new Vec(player.getLocation().toVector().x() - (base.x() + 0.5), 0,
+                player.getLocation().toVector().z() - (base.z() + 0.5));
+        Trees.Tree tree = Trees.lean(Trees.grow(style, height, new Random().nextLong()), toPlayer, angle, height);
+        try (EditSession editSession = session.createEditSession(player)) {
+            try {
+                for (Shapes.Pos p : tree.trunk()) {
+                    editSession.setBlock(base.add(p.x(), p.y(), p.z()), trunk);
+                }
+                for (Shapes.Pos p : tree.branches()) {
+                    editSession.setBlock(base.add(p.x(), p.y(), p.z()), branches);
+                }
+                // Листья ставим только в пустые места, чтобы не портить постройки и землю.
+                for (Shapes.Pos p : tree.leaves()) {
+                    BlockVector3 at = base.add(p.x(), p.y(), p.z());
+                    if (editSession.getBlock(at).getBlockType().getMaterial().isAir()) {
+                        editSession.setBlock(at, leaves);
+                    }
+                }
+            } finally {
+                session.remember(editSession);
+            }
+            editSession.flushSession();
+            info(player, "Дерево выросло, блоков: " + editSession.getBlockChangeCount());
+        }
     }
 
     private void brush(Player player, LocalSession session, String[] args) throws WorldEditException {
