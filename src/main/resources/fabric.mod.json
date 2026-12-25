@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "sculptedit",
+  "version": "${version}",
+  "name": "SculptEdit",
+  "description": "Расширение WorldEdit: сплайны, верёвки, шипы, кисти природы, паттерны и маски.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.sculptedit.fabric.SculptEditMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*",
+    "worldedit": ">=7.4.0"
+  }
+}
